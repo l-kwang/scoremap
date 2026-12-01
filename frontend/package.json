@@ -4,10 +4,21 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "pdf:assets": "node scripts/sync-pdfjs-assets.mjs",
+    "postinstall": "npm run pdf:assets",
+    "predev": "npm run pdf:assets",
+    "prebuild": "npm run pdf:assets",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "test:unit": "node --test src/pdf/regionCoordinates.test.ts src/pdf/thumbnailGeometry.test.ts",
+    "test:regression": "vitest run",
+    "test:e2e:dev": "playwright test",
+    "test:e2e:preview": "PDF_TEST_PREVIEW=1 playwright test",
+    "test": "npm run test:unit && npm run test:regression",
+    "test:all": "npm test && npm run test:e2e:dev && npm run test:e2e:preview",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "pdfjs-dist": "6.5.438",
@@ -15,14 +26,17 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.57.0",
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
+    "jsdom": "^27.0.0",
     "oxfmt": "^0.76.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.0",
-    "vite": "^8.1.7"
+    "vite": "^8.1.7",
+    "vitest": "^4.0.0"
   }
 }

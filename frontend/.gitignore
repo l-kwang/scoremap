@@ -8,6 +8,9 @@ vite.config.*.timestamp-*
 *.tsbuildinfo
 *-debug.log*
 logs/
+public/pdfjs/
+playwright-report/
+test-results/
 *.log
 .claude-replay.*
 .tmp-*

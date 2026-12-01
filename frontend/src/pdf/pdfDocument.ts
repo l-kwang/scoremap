@@ -1,15 +1,37 @@
-import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
+import { getDocument, GlobalWorkerOptions, version } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-export async function inspectPdf(file: File): Promise<number> {
-  const task = getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+export function createPdfTask(buffer: ArrayBuffer) {
+  const root = new URL(`${import.meta.env.BASE_URL}pdfjs/${version}/`, window.location.href);
+  return getDocument({
+    data: new Uint8Array(buffer),
+    cMapUrl: new URL("cmaps/", root).href,
+    standardFontDataUrl: new URL("standard_fonts/", root).href,
+    wasmUrl: new URL("wasm/", root).href,
+    iccUrl: new URL("iccs/", root).href,
+  });
+}
+
+export async function inspectPdf(file: File, signal?: AbortSignal): Promise<number> {
+  signal?.throwIfAborted();
+  const buffer = await file.arrayBuffer();
+  signal?.throwIfAborted();
+  const task = createPdfTask(buffer);
+  let destruction: Promise<void> | undefined;
+  const destroy = () => (destruction ??= task.destroy());
+  const abort = () => {
+    void destroy().catch((error: unknown) => console.error("PDF inspection cleanup failed", error));
+  };
+  signal?.addEventListener("abort", abort, { once: true });
   try {
     const document = await task.promise;
+    signal?.throwIfAborted();
     return document.numPages;
   } finally {
-    await task.destroy();
+    signal?.removeEventListener("abort", abort);
+    await destroy();
   }
 }
 

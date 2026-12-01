@@ -1058,6 +1058,14 @@ button {
 .pdf-page-host {
   min-height: 1px;
 }
+.pdf-page-container {
+  position: relative;
+}
+.pdf-page-container > .pdf-error {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
 .pdf-page-canvas {
   height: 100%;
 }

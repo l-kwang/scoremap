@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
-import { pdfErrorMessage } from "./pdfDocument";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { createPdfTask, pdfErrorMessage } from "./pdfDocument";
 import { releasePdfThumbnails } from "./pdfThumbnails";
 
 type PdfState =
@@ -10,17 +10,19 @@ type PdfState =
 
 export default function usePdfDocument(file: File): PdfState {
   const [state, setState] = useState<PdfState>({ status: "loading" });
+  const [source, setSource] = useState(file);
 
   useEffect(() => {
     let active = true;
-    let task: ReturnType<typeof getDocument> | undefined;
+    let task: ReturnType<typeof createPdfTask> | undefined;
     let loaded: PDFDocumentProxy | undefined;
     setState({ status: "loading" });
+    setSource(file);
     void file
       .arrayBuffer()
       .then((buffer) => {
         if (!active) return;
-        task = getDocument({ data: new Uint8Array(buffer) });
+        task = createPdfTask(buffer);
         return task.promise;
       })
       .then((document) => {
@@ -41,5 +43,5 @@ export default function usePdfDocument(file: File): PdfState {
     };
   }, [file]);
 
-  return state;
+  return source === file ? state : { status: "loading" };
 }

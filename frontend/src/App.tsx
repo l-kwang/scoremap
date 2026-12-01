@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { scoreMapApi } from "./services";
-import PdfPageCanvas from "./pdf/PdfPageCanvas";
+import PdfPageCanvas, { type PdfPageHandle, type PdfReady } from "./pdf/PdfPageCanvas";
 import PdfThumbnail from "./pdf/PdfThumbnail";
 import usePdfDocument from "./pdf/usePdfDocument";
 import { pdfErrorMessage } from "./pdf/pdfDocument";
@@ -610,6 +610,13 @@ function AuthPage({
   const [show, setShow] = useState(false);
   const [values, setValues] = useState({ name: "", id: "", password: "", confirm: "" });
   const [submitted, setSubmitted] = useState(false);
+  const authRequest = useRef(0);
+  useEffect(
+    () => () => {
+      authRequest.current += 1;
+    },
+    [],
+  );
   const invalid =
     submitted &&
     (!values.id ||
@@ -625,9 +632,10 @@ function AuthPage({
     )
       return;
     try {
+      const request = ++authRequest.current;
       if (signup) await scoreMapApi.signup(values);
       else await scoreMapApi.login(values);
-      complete(signup);
+      if (request === authRequest.current) complete(signup);
     } catch {
       // The visible error state below intentionally mirrors a future Django 401 response.
     }
@@ -911,12 +919,14 @@ function Library({
   onAdd,
   localScore,
   openLocalScore,
+  showDemo,
 }: {
   openWorkspace: () => void;
   hasScores: boolean;
   onAdd: () => void;
   localScore: LocalScore | null;
   openLocalScore: () => void;
+  showDemo: boolean;
 }) {
   const [grid, setGrid] = useState(true);
   const scores = [
@@ -974,24 +984,25 @@ function Library({
                 </div>
               </button>
             )}
-            {scores.map(([title, composer, pages, issues, page], i) => (
-              <button className="score-card" key={title} onClick={openWorkspace}>
-                <div className="cover">
-                  <ScoreArt page={page} />
-                  <span>{issues}개 미해결</span>
-                </div>
-                <div className="score-info">
-                  <small>VIOLIN I</small>
-                  <h3>{title}</h3>
-                  <p>{composer}</p>
-                  <div>
-                    <span>{pages} pages</span>
-                    <span>{i === 0 ? "3" : "1"} movements</span>
-                    <b>최근 열람 {i + 1}일 전</b>
+            {showDemo &&
+              scores.map(([title, composer, pages, issues, page], i) => (
+                <button className="score-card" key={title} onClick={openWorkspace}>
+                  <div className="cover">
+                    <ScoreArt page={page} />
+                    <span>{issues}개 미해결</span>
                   </div>
-                </div>
-              </button>
-            ))}
+                  <div className="score-info">
+                    <small>VIOLIN I</small>
+                    <h3>{title}</h3>
+                    <p>{composer}</p>
+                    <div>
+                      <span>{pages} pages</span>
+                      <span>{i === 0 ? "3" : "1"} movements</span>
+                      <b>최근 열람 {i + 1}일 전</b>
+                    </div>
+                  </div>
+                </button>
+              ))}
           </div>
         </>
       )}
@@ -1218,22 +1229,27 @@ function UploadModal({
   const [loading, setLoading] = useState(false);
   const [pages, setPages] = useState(0);
   const requestId = useRef(0);
+  const inspection = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       requestId.current += 1;
+      inspection.current?.abort();
     },
     [],
   );
   const choose = async (selected?: File) => {
     if (!selected) return;
     const request = ++requestId.current;
+    inspection.current?.abort();
+    const controller = new AbortController();
+    inspection.current = controller;
     setLoading(true);
     setError("");
     setFile(null);
     setPages(0);
     try {
       if (selected.size > 50 * 1024 * 1024) throw new Error("FILE_TOO_LARGE");
-      const metadata = await scoreMapApi.analyzePdf(selected);
+      const metadata = await scoreMapApi.analyzePdf(selected, controller.signal);
       if (request !== requestId.current) return;
       setFile(selected);
       setPages(metadata.pages);
@@ -1532,7 +1548,7 @@ function DeferredPdfPage({ document, page }: { document: PDFDocumentProxy; page:
   );
 }
 
-function Workspace({
+export function Workspace({
   issues,
   setIssues,
   initialIssue,
@@ -1558,8 +1574,17 @@ function Workspace({
   const [rightOpen, setRightOpen] = useState(true);
   const [leftOpen, setLeftOpen] = useState(true);
   const [focus, setFocus] = useState(false);
-  const [readyPage, setReadyPage] = useState<number | null>(null);
-  const [drag, setDrag] = useState<{ x: number; y: number; cx: number; cy: number } | null>(null);
+  const [ready, setReady] = useState<PdfReady | null>(null);
+  const pdfPageRef = useRef<PdfPageHandle>(null);
+  const [drag, setDrag] = useState<{
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+    page: number;
+    request?: symbol;
+  } | null>(null);
+  const [connectionError, setConnectionError] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLElement>(null);
   const [fitWidth, setFitWidth] = useState(0);
@@ -1570,13 +1595,29 @@ function Workspace({
     if (!pdf || !viewer) return;
     const update = () => {
       const style = window.getComputedStyle(viewer);
-      setFitWidth(Math.max(0, viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+      setFitWidth(
+        Math.max(
+          0,
+          viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        ),
+      );
     };
     const observer = new ResizeObserver(update);
     observer.observe(viewer);
     update();
     return () => observer.disconnect();
-  }, [pdf, focus]);
+  }, [pdf?.document, focus]);
+
+  useEffect(() => {
+    setDrag(null);
+  }, [page, zoom, focus, pdf?.document, fitWidth]);
+
+  useEffect(() => {
+    if (connecting !== null && !issues.some((issue) => issue.id === connecting && issue.draft)) {
+      setConnecting(null);
+      setConnectionError("연결할 작성 중 과제가 없습니다. 과제를 다시 선택해 주세요.");
+    }
+  }, [issues, connecting]);
 
   const visibleIssues = useMemo(
     () =>
@@ -1590,27 +1631,61 @@ function Workspace({
   );
 
   const point = (e: React.PointerEvent) => {
-    return pointInPage(e.clientX, e.clientY, canvasRef.current!.getBoundingClientRect());
+    const element = pdf ? pdfPageRef.current?.getReady()?.element : canvasRef.current;
+    return element ? pointInPage(e.clientX, e.clientY, element.getBoundingClientRect()) : null;
+  };
+  const currentReady = () => {
+    const current = pdfPageRef.current?.getReady();
+    return current?.document === pdf?.document && current?.pageNumber === page ? current : null;
+  };
+  const endRecording = () => {
+    setConnecting(null);
+    setConnectionError("");
+    setDrag(null);
+    setRecording(false);
   };
   const startDrag = (e: React.PointerEvent) => {
-    if (!recording || (pdf && readyPage !== page)) return;
+    const current = currentReady();
+    if (!recording || (pdf && !current)) return;
     const p = point(e);
-    setDrag({ x: p.x, y: p.y, cx: p.x, cy: p.y });
+    if (!p) return;
+    setDrag({ x: p.x, y: p.y, cx: p.x, cy: p.y, page, request: current?.request });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const moveDrag = (e: React.PointerEvent) => {
     if (!drag) return;
+    if (pdf && currentReady()?.request !== drag.request) {
+      setDrag(null);
+      return;
+    }
     const p = point(e);
+    if (!p) {
+      setDrag(null);
+      return;
+    }
     setDrag((d) => d && { ...d, cx: p.x, cy: p.y });
   };
   const endDrag = () => {
     if (!drag) return;
-    const region = regionFromPoints(page, drag, { x: drag.cx, y: drag.cy });
     setDrag(null);
+    if (
+      !recording ||
+      drag.page !== page ||
+      (pdf && (!currentReady() || currentReady()?.request !== drag.request))
+    )
+      return;
+    const region = regionFromPoints(drag.page, drag, { x: drag.cx, y: drag.cy });
     if (region.width < 0.03 || region.height < 0.02 || !isValidRegion(region)) return;
     if (connecting) {
+      if (!issues.some((issue) => issue.id === connecting && issue.draft)) {
+        setConnecting(null);
+        setConnectionError("연결할 작성 중 과제가 없습니다. 과제를 다시 선택해 주세요.");
+        return;
+      }
       setIssues((prev) =>
-        prev.map((i) => (i.id === connecting ? { ...i, regions: [...i.regions, region] } : i)),
+        prev.map((i) =>
+          i.id === connecting && i.draft ? { ...i, regions: [...i.regions, region] } : i,
+        ),
       );
       setSelected(connecting);
       setConnecting(null);
@@ -1633,7 +1708,11 @@ function Workspace({
   };
   const updateIssue = (id: number, patch: Partial<Issue>) =>
     setIssues((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
-  const removeIssue = (id: number) => setIssues((prev) => prev.filter((i) => i.id !== id));
+  const removeIssue = (id: number) => {
+    if (connecting === id) setConnecting(null);
+    if (selected === id) setSelected(null);
+    setIssues((prev) => prev.filter((i) => i.id !== id));
+  };
   const changeStatus = (id: number) =>
     setIssues((prev) =>
       prev.map((i) =>
@@ -1652,7 +1731,7 @@ function Workspace({
     );
   const saveDrafts = () => {
     setIssues((prev) => prev.map((i) => ({ ...i, draft: false })));
-    setRecording(false);
+    endRecording();
   };
 
   if (focus)
@@ -1740,9 +1819,11 @@ function Workspace({
               )}
             </button>
           ))}
-          {!pdf && <button>
-            <Icon name="plus" size={15} /> 악장
-          </button>}
+          {!pdf && (
+            <button>
+              <Icon name="plus" size={15} /> 악장
+            </button>
+          )}
         </div>
         <div className="movement-actions">
           <button onClick={() => setLeftOpen(!leftOpen)} className={!leftOpen ? "muted" : ""}>
@@ -1755,7 +1836,7 @@ function Workspace({
       </div>
       <div className="viewer-toolbar">
         <div className="mode-switch">
-          <button className={!recording ? "active" : ""} onClick={() => setRecording(false)}>
+          <button className={!recording ? "active" : ""} onClick={endRecording}>
             <Icon name="eye" /> 열람
           </button>
           <button className={recording ? "active record" : ""} onClick={() => setRecording(true)}>
@@ -1810,6 +1891,11 @@ function Workspace({
           <button onClick={() => setConnecting(null)}>연결 취소</button>
         </div>
       )}
+      {connectionError && (
+        <div role="alert" className="form-error">
+          {connectionError}
+        </div>
+      )}
       <div
         className={`workspace-body ${!leftOpen ? "no-left" : ""} ${!rightOpen ? "no-right" : ""}`}
       >
@@ -1862,11 +1948,14 @@ function Workspace({
             </div>
           </aside>
         )}
-        <main ref={viewerRef} className={`score-viewer ${pdf ? "pdf-viewer" : ""} ${recording ? "is-recording" : ""}`}>
+        <main
+          ref={viewerRef}
+          className={`score-viewer ${pdf ? "pdf-viewer" : ""} ${recording ? "is-recording" : ""}`}
+        >
           <div
             className="canvas-wrap"
             style={{
-              width: pdf ? `${fitWidth * zoom / 100}px` : `${zoom / 0.82}%`,
+              width: pdf ? `${(fitWidth * zoom) / 100}px` : `${zoom / 0.82}%`,
               maxWidth: pdf ? "none" : zoom > 100 ? 900 : 760,
             }}
           >
@@ -1879,11 +1968,17 @@ function Workspace({
               onPointerCancel={() => setDrag(null)}
             >
               {pdf ? (
-                <PdfPageCanvas document={pdf.document} pageNumber={page} onReady={setReadyPage} />
+                <PdfPageCanvas
+                  ref={pdfPageRef}
+                  document={pdf.document}
+                  pageNumber={page}
+                  renderKey={`${zoom}:${fitWidth}`}
+                  onStateChange={setReady}
+                />
               ) : (
                 <ScoreArt page={page} />
               )}
-              {(!pdf || readyPage === page) &&
+              {(!pdf || (ready?.document === pdf.document && ready.pageNumber === page)) &&
                 visibleIssues.flatMap((issue) =>
                   issue.regions.map(
                     (r, idx) =>
@@ -2039,7 +2134,13 @@ function Workspace({
                         }}
                       >
                         {pdf ? (
-                          <PdfThumbnail document={pdf.document} region={r} width={90} height={43} label={`${r.page}페이지 선택 영역 ${idx + 1}`} />
+                          <PdfThumbnail
+                            document={pdf.document}
+                            region={r}
+                            width={90}
+                            height={43}
+                            label={`${r.page}페이지 선택 영역 ${idx + 1}`}
+                          />
                         ) : (
                           <MiniScore page={r.page} />
                         )}
@@ -2073,6 +2174,7 @@ function Workspace({
                       onClick={(e) => {
                         e.stopPropagation();
                         setConnecting(issue.id);
+                        setConnectionError("");
                         setSelected(issue.id);
                       }}
                     >
@@ -2109,7 +2211,8 @@ function Workspace({
                   <button
                     onClick={() => {
                       setIssues((prev) => prev.filter((i) => !i.draft));
-                      setRecording(false);
+                      setSelected(null);
+                      endRecording();
                     }}
                   >
                     취소
@@ -2145,6 +2248,8 @@ export default function App() {
   const [localScore, setLocalScore] = useState<LocalScore | null>(null);
   const [localIssues, setLocalIssues] = useState<Issue[]>([]);
   const [pdfVersion, setPdfVersion] = useState(0);
+  const session = useRef(0);
+  const [demoMode, setDemoMode] = useState(true);
   const [workspaceMode, setWorkspaceMode] = useState<"demo" | "pdf">("demo");
   const [storedIssues] = useState(() => {
     try {
@@ -2171,7 +2276,10 @@ export default function App() {
       return { issues: initialIssues, error: true };
     }
   });
-  const [issues, setIssues] = useState<Issue[]>(storedIssues.issues);
+  const [demoIssues, setDemoIssues] = useState<Issue[]>(storedIssues.issues);
+  const [userIssues, setUserIssues] = useState<Issue[]>([]);
+  const issues = demoMode ? demoIssues : userIssues;
+  const setIssues = demoMode ? setDemoIssues : setUserIssues;
   const [storageError, setStorageError] = useState(storedIssues.error);
   const [initialIssue, setInitialIssue] = useState<Issue | undefined>();
   useEffect(() => {
@@ -2180,7 +2288,7 @@ export default function App() {
       localStorage.setItem(
         "scoremap-issues",
         JSON.stringify(
-          issues
+          demoIssues
             .filter((i) => !i.draft)
             .map((issue) => ({
               ...issue,
@@ -2191,7 +2299,7 @@ export default function App() {
     } catch {
       setStorageError(true);
     }
-  }, [issues, storageError]);
+  }, [demoIssues, storageError]);
   useEffect(() => {
     if (!localScore) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -2221,12 +2329,35 @@ export default function App() {
           : i,
       ),
     );
+  const clearSession = () => {
+    session.current += 1;
+    setPdfVersion((version) => version + 1);
+    setLocalScore(null);
+    setLocalIssues([]);
+    setUserIssues([]);
+    setInitialIssue(undefined);
+    setWorkspaceMode("demo");
+    setUploadOpen(false);
+    setMovementOpen(false);
+    setTutorial(null);
+    setScorePages(10);
+  };
   const logout = () => {
+    if (
+      localScore &&
+      !window.confirm(
+        "로그아웃하면 실제 PDF와 탭에 저장한 과제 및 작성 중인 초안이 모두 사라집니다. 로그아웃할까요?",
+      )
+    )
+      return;
+    clearSession();
     setAuthenticated(false);
     setPublicView("landing");
     setView("home");
   };
   const finishAuth = (newUser: boolean) => {
+    clearSession();
+    setDemoMode(!newUser);
     setAuthenticated(true);
     setView("home");
     setHasScores(!newUser);
@@ -2234,7 +2365,9 @@ export default function App() {
       setTutorial(0);
     }
   };
+  const uploadSession = session.current;
   const finishUpload = (data: LocalScore) => {
+    if (uploadSession !== session.current) return;
     if (
       localScore &&
       localIssues.length &&
@@ -2259,7 +2392,13 @@ export default function App() {
     );
   const overlays = (
     <>
-      {uploadOpen && <UploadModal close={() => setUploadOpen(false)} uploaded={finishUpload} />}{" "}
+      {uploadOpen && (
+        <UploadModal
+          key={uploadSession}
+          close={() => setUploadOpen(false)}
+          uploaded={finishUpload}
+        />
+      )}{" "}
       {movementOpen && (
         <MovementModal
           pages={scorePages}
@@ -2267,7 +2406,10 @@ export default function App() {
           openScore={() => {
             setMovementOpen(false);
             if (workspaceMode === "pdf" && localScore) setView("workspace");
-            else openIssue(issues[0] || initialIssues[0]);
+            else {
+              setInitialIssue(issues[0]);
+              setView("workspace");
+            }
           }}
         />
       )}{" "}
@@ -2314,15 +2456,20 @@ export default function App() {
             issues={issues}
             openIssue={openIssue}
             setView={setView}
-            hasScores={hasScores}
+            hasScores={hasScores && demoMode}
             onAdd={() => setUploadOpen(true)}
           />
         )}{" "}
         {view === "scores" && (
           <Library
             key={pdfVersion}
-            openWorkspace={() => openIssue(issues[0] || initialIssues[0])}
+            openWorkspace={() => {
+              setWorkspaceMode("demo");
+              setInitialIssue(issues[0]);
+              setView("workspace");
+            }}
             hasScores={hasScores}
+            showDemo={demoMode}
             onAdd={() => setUploadOpen(true)}
             localScore={localScore}
             openLocalScore={() => {
