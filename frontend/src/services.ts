@@ -27,9 +27,8 @@ export const scoreMapApi: ScoreMapApi = {
     if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
       throw new Error("INVALID_PDF");
     }
-    const data = await file.arrayBuffer();
-    const source = new TextDecoder("latin1").decode(data);
-    const pages = Math.max(1, source.match(/\/Type\s*\/Page\b/g)?.length ?? 1);
+    const pages = await inspectPdf(file);
     return { name: file.name, pages, size: file.size };
   },
 };
+import { inspectPdf } from "./pdf/pdfDocument";

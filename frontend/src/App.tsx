@@ -1,14 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { scoreMapApi } from "./services";
+import PdfPageCanvas from "./pdf/PdfPageCanvas";
+import PdfThumbnail from "./pdf/PdfThumbnail";
+import usePdfDocument from "./pdf/usePdfDocument";
+import { pdfErrorMessage } from "./pdf/pdfDocument";
+import {
+  fromLegacyRegion,
+  isValidRegion,
+  pointInPage,
+  regionFromPoints,
+  toLegacyRegion,
+  type LegacyRegion,
+  type Region,
+} from "./pdf/regionCoordinates";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 
 type View = "home" | "scores" | "tasks" | "workspace" | "account";
 type PublicView = "landing" | "login" | "signup";
 type Movement = { id: number; name: string; start: number; end: number };
 type Status = "practice" | "verify" | "resolved";
-type Region = { page: number; x: number; y: number; w: number; h: number };
 type Issue = {
   id: number;
-  movement: string;
+  movement: string | null;
   type: string;
   memo: string;
   status: Status;
@@ -22,51 +35,59 @@ const statusMeta: Record<Status, { label: string; color: string }> = {
   resolved: { label: "확인 완료", color: "#329E86" },
 };
 
-const initialIssues: Issue[] = [
-  {
-    id: 1,
-    movement: "2악장",
-    type: "음정",
-    memo: "포지션 이동 후 이어지는 패시지의 음정 안정화",
-    status: "practice",
-    regions: [
-      { page: 3, x: 48, y: 70, w: 41, h: 10 },
-      { page: 4, x: 10, y: 23, w: 38, h: 10 },
-    ],
-  },
-  {
-    id: 2,
-    movement: "2악장",
-    type: "리듬",
-    memo: "셋잇단음표의 길이를 일정하게 유지.",
-    status: "practice",
-    regions: [{ page: 3, x: 23, y: 46, w: 47, h: 10 }],
-  },
-  {
-    id: 3,
-    movement: "2악장",
-    type: "보잉",
-    memo: "파트 내 활 방향 통일 확인.",
-    status: "verify",
-    regions: [{ page: 4, x: 42, y: 47, w: 45, h: 10 }],
-  },
-  {
-    id: 4,
-    movement: "2악장",
-    type: "운지",
-    memo: "포지션 이동 시 운지 정리 완료.",
-    status: "resolved",
-    regions: [{ page: 5, x: 20, y: 61, w: 55, h: 10 }],
-  },
-  {
-    id: 5,
-    movement: "1악장",
-    type: "템포",
-    memo: "빠른 패시지에서 속도가 빨라지지 않도록 주의.",
-    status: "practice",
-    regions: [{ page: 2, x: 15, y: 35, w: 65, h: 11 }],
-  },
-];
+type LegacyIssue = Omit<Issue, "regions"> & { regions: LegacyRegion[] };
+type LocalScore = { file: File; title: string; pages: number };
+
+const initialIssues: Issue[] = (
+  [
+    {
+      id: 1,
+      movement: "2악장",
+      type: "음정",
+      memo: "포지션 이동 후 이어지는 패시지의 음정 안정화",
+      status: "practice",
+      regions: [
+        { page: 3, x: 48, y: 70, w: 41, h: 10 },
+        { page: 4, x: 10, y: 23, w: 38, h: 10 },
+      ],
+    },
+    {
+      id: 2,
+      movement: "2악장",
+      type: "리듬",
+      memo: "셋잇단음표의 길이를 일정하게 유지.",
+      status: "practice",
+      regions: [{ page: 3, x: 23, y: 46, w: 47, h: 10 }],
+    },
+    {
+      id: 3,
+      movement: "2악장",
+      type: "보잉",
+      memo: "파트 내 활 방향 통일 확인.",
+      status: "verify",
+      regions: [{ page: 4, x: 42, y: 47, w: 45, h: 10 }],
+    },
+    {
+      id: 4,
+      movement: "2악장",
+      type: "운지",
+      memo: "포지션 이동 시 운지 정리 완료.",
+      status: "resolved",
+      regions: [{ page: 5, x: 20, y: 61, w: 55, h: 10 }],
+    },
+    {
+      id: 5,
+      movement: "1악장",
+      type: "템포",
+      memo: "빠른 패시지에서 속도가 빨라지지 않도록 주의.",
+      status: "practice",
+      regions: [{ page: 2, x: 15, y: 35, w: 65, h: 11 }],
+    },
+  ] satisfies LegacyIssue[]
+).map((issue) => ({
+  ...issue,
+  regions: issue.regions.map(fromLegacyRegion),
+}));
 
 const Icon = ({ name, size = 18 }: { name: string; size?: number }) => {
   const paths: Record<string, React.ReactNode> = {
@@ -888,10 +909,14 @@ function Library({
   openWorkspace,
   hasScores,
   onAdd,
+  localScore,
+  openLocalScore,
 }: {
   openWorkspace: () => void;
   hasScores: boolean;
   onAdd: () => void;
+  localScore: LocalScore | null;
+  openLocalScore: () => void;
 }) {
   const [grid, setGrid] = useState(true);
   const scores = [
@@ -933,6 +958,22 @@ function Library({
             </div>
           </div>
           <div className={grid ? "score-grid" : "score-grid list"}>
+            {localScore && (
+              <button className="score-card" onClick={openLocalScore}>
+                <div className="cover">
+                  <LocalScoreCover file={localScore.file} />
+                  <span>현재 탭에서만 사용 가능</span>
+                </div>
+                <div className="score-info">
+                  <small>실제 PDF</small>
+                  <h3>{localScore.title}</h3>
+                  <p>{localScore.file.name}</p>
+                  <div>
+                    <span>{localScore.pages} pages</span>
+                  </div>
+                </div>
+              </button>
+            )}
             {scores.map(([title, composer, pages, issues, page], i) => (
               <button className="score-card" key={title} onClick={openWorkspace}>
                 <div className="cover">
@@ -955,6 +996,21 @@ function Library({
         </>
       )}
     </PageShell>
+  );
+}
+
+function LocalScoreCover({ file }: { file: File }) {
+  const state = usePdfDocument(file);
+  if (state.status === "loading") return <div>PDF를 불러오는 중입니다.</div>;
+  if (state.status === "error") return <div role="alert">{state.message}</div>;
+  return (
+    <PdfThumbnail
+      document={state.document}
+      region={{ page: 1, x: 0, y: 0, width: 1, height: 1 }}
+      width={220}
+      height={300}
+      label="실제 PDF 첫 페이지"
+    />
   );
 }
 
@@ -1150,7 +1206,7 @@ function UploadModal({
   uploaded,
 }: {
   close: () => void;
-  uploaded: (data: { title: string; pages: number }) => void;
+  uploaded: (data: LocalScore) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -1158,24 +1214,41 @@ function UploadModal({
   const [composer, setComposer] = useState("");
   const [part, setPart] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [pages, setPages] = useState(0);
+  const requestId = useRef(0);
+  useEffect(
+    () => () => {
+      requestId.current += 1;
+    },
+    [],
+  );
   const choose = async (selected?: File) => {
     if (!selected) return;
+    const request = ++requestId.current;
     setLoading(true);
-    setFailed(false);
+    setError("");
+    setFile(null);
+    setPages(0);
     try {
+      if (selected.size > 50 * 1024 * 1024) throw new Error("FILE_TOO_LARGE");
       const metadata = await scoreMapApi.analyzePdf(selected);
+      if (request !== requestId.current) return;
       setFile(selected);
       setPages(metadata.pages);
       setTitle(metadata.name.replace(/\.pdf$/i, ""));
-    } catch {
-      setFailed(true);
+    } catch (reason) {
+      if (request !== requestId.current) return;
+      setError(
+        reason instanceof Error && reason.message === "FILE_TOO_LARGE"
+          ? "PDF 파일은 최대 50MB까지 선택할 수 있습니다."
+          : pdfErrorMessage(reason),
+      );
       setFile(null);
       setPages(0);
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
   };
   return (
@@ -1235,9 +1308,9 @@ function UploadModal({
             </>
           )}
         </button>
-        {failed && (
-          <div className="form-error">
-            <Icon name="info" /> PDF 파일을 불러오지 못했습니다. 파일 형식을 확인해 주세요.
+        {error && (
+          <div className="form-error" role="alert">
+            <Icon name="info" /> {error}
           </div>
         )}
         <div className="upload-fields">
@@ -1277,7 +1350,7 @@ function UploadModal({
           <button
             className="primary"
             disabled={!file || !title.trim() || loading}
-            onClick={() => uploaded({ title, pages })}
+            onClick={() => file && uploaded({ file, title, pages })}
           >
             등록하기
           </button>
@@ -1297,7 +1370,7 @@ function MovementModal({
   openScore: () => void;
 }) {
   const [movements, setMovements] = useState<Movement[]>([
-    { id: 1, name: "1악장", start: 1, end: 3 },
+    { id: 1, name: "1악장", start: 1, end: Math.min(3, pages) },
   ]);
   const [saved, setSaved] = useState(false);
   const valid = movements.every((m) => m.start >= 1 && m.end <= pages && m.start <= m.end);
@@ -1407,32 +1480,103 @@ function MovementModal({
   );
 }
 
+function PdfWorkspace({
+  score,
+  issues,
+  setIssues,
+  exit,
+  editMovements,
+}: {
+  score: LocalScore;
+  issues: Issue[];
+  setIssues: React.Dispatch<React.SetStateAction<Issue[]>>;
+  exit: () => void;
+  editMovements: () => void;
+}) {
+  const state = usePdfDocument(score.file);
+  if (state.status === "loading")
+    return <div className="pdf-workspace-message">PDF를 불러오는 중입니다.</div>;
+  if (state.status === "error")
+    return (
+      <div className="pdf-workspace-message" role="alert">
+        {state.message} <button onClick={exit}>돌아가기</button>
+      </div>
+    );
+  return (
+    <Workspace
+      issues={issues}
+      setIssues={setIssues}
+      exit={exit}
+      editMovements={editMovements}
+      pdf={{ document: state.document, title: score.title }}
+    />
+  );
+}
+
+function DeferredPdfPage({ document, page }: { document: PDFDocumentProxy; page: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+      rootMargin: "200px",
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="pdf-thumbnail">
+      {visible && <PdfPageCanvas document={document} pageNumber={page} />}
+    </div>
+  );
+}
+
 function Workspace({
   issues,
   setIssues,
   initialIssue,
   exit,
   editMovements,
+  pdf,
 }: {
   issues: Issue[];
   setIssues: React.Dispatch<React.SetStateAction<Issue[]>>;
   initialIssue?: Issue;
   exit: () => void;
   editMovements: () => void;
+  pdf?: { document: PDFDocumentProxy; title: string };
 }) {
-  const [page, setPage] = useState(initialIssue?.regions[0].page || 3);
-  const [movement, setMovement] = useState(initialIssue?.movement || "2악장");
-  const [zoom, setZoom] = useState(82);
+  const totalPages = pdf?.document.numPages ?? 10;
+  const [page, setPage] = useState(initialIssue?.regions[0].page || (pdf ? 1 : 3));
+  const [movement, setMovement] = useState(initialIssue?.movement || (pdf ? "전체 악보" : "2악장"));
+  const [zoom, setZoom] = useState(pdf ? 100 : 82);
   const [recording, setRecording] = useState(false);
   const [viewMode, setViewMode] = useState<"unresolved" | "clean" | "all">("unresolved");
-  const [selected, setSelected] = useState<number | null>(initialIssue?.id || 1);
+  const [selected, setSelected] = useState<number | null>(initialIssue?.id || (pdf ? null : 1));
   const [connecting, setConnecting] = useState<number | null>(null);
   const [rightOpen, setRightOpen] = useState(true);
   const [leftOpen, setLeftOpen] = useState(true);
   const [focus, setFocus] = useState(false);
+  const [readyPage, setReadyPage] = useState<number | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number; cx: number; cy: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<HTMLElement>(null);
+  const [fitWidth, setFitWidth] = useState(0);
   const drafts = issues.filter((i) => i.draft);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!pdf || !viewer) return;
+    const update = () => {
+      const style = window.getComputedStyle(viewer);
+      setFitWidth(Math.max(0, viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(viewer);
+    update();
+    return () => observer.disconnect();
+  }, [pdf, focus]);
 
   const visibleIssues = useMemo(
     () =>
@@ -1446,14 +1590,10 @@ function Workspace({
   );
 
   const point = (e: React.PointerEvent) => {
-    const r = canvasRef.current!.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)),
-      y: Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100)),
-    };
+    return pointInPage(e.clientX, e.clientY, canvasRef.current!.getBoundingClientRect());
   };
   const startDrag = (e: React.PointerEvent) => {
-    if (!recording) return;
+    if (!recording || (pdf && readyPage !== page)) return;
     const p = point(e);
     setDrag({ x: p.x, y: p.y, cx: p.x, cy: p.y });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -1465,15 +1605,9 @@ function Workspace({
   };
   const endDrag = () => {
     if (!drag) return;
-    const region = {
-      page,
-      x: Math.min(drag.x, drag.cx),
-      y: Math.min(drag.y, drag.cy),
-      w: Math.abs(drag.cx - drag.x),
-      h: Math.abs(drag.cy - drag.y),
-    };
+    const region = regionFromPoints(page, drag, { x: drag.cx, y: drag.cy });
     setDrag(null);
-    if (region.w < 3 || region.h < 2) return;
+    if (region.width < 0.03 || region.height < 0.02 || !isValidRegion(region)) return;
     if (connecting) {
       setIssues((prev) =>
         prev.map((i) => (i.id === connecting ? { ...i, regions: [...i.regions, region] } : i)),
@@ -1486,7 +1620,7 @@ function Workspace({
         ...prev,
         {
           id,
-          movement,
+          movement: pdf ? null : movement,
           type: "미분류",
           memo: "",
           status: "practice",
@@ -1526,20 +1660,26 @@ function Workspace({
       <div className="focus-mode">
         <div className="focus-top">
           <Logo />
-          <span>p.{page} / 10</span>
+          <span>
+            p.{page} / {totalPages}
+          </span>
           <button onClick={() => setFocus(false)}>
             <Icon name="close" /> 집중 모드 종료
           </button>
         </div>
         <div className="focus-page">
-          <ScoreArt page={page} />
+          {pdf ? (
+            <PdfPageCanvas document={pdf.document} pageNumber={page} />
+          ) : (
+            <ScoreArt page={page} />
+          )}
         </div>
         <div className="focus-nav">
           <button onClick={() => setPage(Math.max(1, page - 1))}>
             <Icon name="back" />
           </button>
           <b>{page}</b>
-          <button onClick={() => setPage(Math.min(10, page + 1))}>
+          <button onClick={() => setPage(Math.min(totalPages, page + 1))}>
             <Icon name="chevron" />
           </button>
         </div>
@@ -1551,22 +1691,34 @@ function Workspace({
       <header className="workspace-header">
         <button
           className="icon-button"
-          onClick={() =>
-            drafts.length
-              ? window.confirm("저장하지 않은 과제가 있습니다. 저장하지 않고 나갈까요?") && exit()
-              : exit()
-          }
+          onClick={() => {
+            if (
+              drafts.length &&
+              !window.confirm("저장하지 않은 과제가 있습니다. 저장하지 않고 나갈까요?")
+            )
+              return;
+            if (drafts.length) setIssues((previous) => previous.filter((issue) => !issue.draft));
+            exit();
+          }}
         >
           <Icon name="back" />
         </button>
         <Logo />
         <span className="head-divider" />
         <div className="document-name">
-          <b>Symphony No. 5</b>
-          <span>L. van Beethoven · Violin I</span>
+          <b>{pdf ? pdf.title : "Symphony No. 5"}</b>
+          <span>
+            {pdf
+              ? "실제 PDF · 새로고침하면 파일과 과제가 사라집니다"
+              : "L. van Beethoven · Violin I"}
+          </span>
         </div>
         <div className="workspace-actions">
-          <button onClick={editMovements}>악장 설정</button>
+          {pdf ? (
+            <span className="pdf-movement-notice">악장 설정은 아직 지원하지 않습니다.</span>
+          ) : (
+            <button onClick={editMovements}>악장 설정</button>
+          )}
           <button className="icon-button">
             <Icon name="more" />
           </button>
@@ -1574,7 +1726,7 @@ function Workspace({
       </header>
       <div className="movement-bar">
         <div className="movement-tabs">
-          {["전체 악보", "1악장", "2악장", "3악장"].map((m) => (
+          {(pdf ? ["전체 악보"] : ["전체 악보", "1악장", "2악장", "3악장"]).map((m) => (
             <button
               key={m}
               className={movement === m ? "active" : ""}
@@ -1588,9 +1740,9 @@ function Workspace({
               )}
             </button>
           ))}
-          <button>
+          {!pdf && <button>
             <Icon name="plus" size={15} /> 악장
-          </button>
+          </button>}
         </div>
         <div className="movement-actions">
           <button onClick={() => setLeftOpen(!leftOpen)} className={!leftOpen ? "muted" : ""}>
@@ -1615,8 +1767,8 @@ function Workspace({
           <Icon name="back" />
         </button>
         <span className="page-input">{page}</span>
-        <span className="page-total">/ 10</span>
-        <button onClick={() => setPage(Math.min(10, page + 1))}>
+        <span className="page-total">/ {totalPages}</span>
+        <button onClick={() => setPage(Math.min(totalPages, page + 1))}>
           <Icon name="chevron" />
         </button>
         <span className="tool-divider" />
@@ -1624,7 +1776,7 @@ function Workspace({
           <Icon name="zoomOut" />
         </button>
         <span className="zoom-label">{zoom}%</span>
-        <button onClick={() => setZoom(Math.min(130, zoom + 10))}>
+        <button onClick={() => setZoom(Math.min(pdf ? 250 : 130, zoom + 10))}>
           <Icon name="zoomIn" />
         </button>
         <span className="tool-spacer" />
@@ -1665,10 +1817,10 @@ function Workspace({
           <aside className="thumb-panel">
             <div className="thumb-title">
               <b>페이지</b>
-              <span>10</span>
+              <span>{totalPages}</span>
             </div>
             <div className="thumb-scroll">
-              {Array.from({ length: 10 }, (_, i) => i + 1).map((p) => {
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
                 const pageIssues = issues.filter(
                   (issue) => issue.regions.some((r) => r.page === p) && issue.status !== "resolved",
                 );
@@ -1678,24 +1830,29 @@ function Workspace({
                     className={`page-thumb ${p === page ? "active" : ""}`}
                     onClick={() => setPage(p)}
                   >
-                    <div>
-                      <ScoreArt page={p} />
-                      {pageIssues.map((issue, idx) => {
-                        const r = issue.regions.find((reg) => reg.page === p)!;
-                        return (
-                          <i
-                            key={idx}
-                            style={{
-                              left: `${r.x}%`,
-                              top: `${r.y}%`,
-                              width: `${r.w}%`,
-                              height: `${r.h}%`,
-                              borderColor: statusMeta[issue.status].color,
-                              background: statusMeta[issue.status].color,
-                            }}
-                          />
-                        );
-                      })}
+                    <div className={pdf ? "pdf-thumb-frame" : ""}>
+                      {pdf ? (
+                        <DeferredPdfPage document={pdf.document} page={p} />
+                      ) : (
+                        <ScoreArt page={p} />
+                      )}
+                      {pageIssues.flatMap((issue) =>
+                        issue.regions
+                          .filter((r) => r.page === p)
+                          .map((r, idx) => (
+                            <i
+                              key={`${issue.id}-${idx}`}
+                              style={{
+                                left: `${r.x * 100}%`,
+                                top: `${r.y * 100}%`,
+                                width: `${r.width * 100}%`,
+                                height: `${r.height * 100}%`,
+                                borderColor: statusMeta[issue.status].color,
+                                background: statusMeta[issue.status].color,
+                              }}
+                            />
+                          )),
+                      )}
                     </div>
                     <span>{p}</span>
                     {pageIssues.length > 0 && <em>{pageIssues.length}</em>}
@@ -1705,54 +1862,63 @@ function Workspace({
             </div>
           </aside>
         )}
-        <main className={`score-viewer ${recording ? "is-recording" : ""}`}>
+        <main ref={viewerRef} className={`score-viewer ${pdf ? "pdf-viewer" : ""} ${recording ? "is-recording" : ""}`}>
           <div
             className="canvas-wrap"
-            style={{ width: `${zoom / 0.82}%`, maxWidth: zoom > 100 ? 900 : 760 }}
+            style={{
+              width: pdf ? `${fitWidth * zoom / 100}px` : `${zoom / 0.82}%`,
+              maxWidth: pdf ? "none" : zoom > 100 ? 900 : 760,
+            }}
           >
             <div
-              className="score-canvas"
+              className={`score-canvas ${pdf ? "real-pdf" : ""}`}
               ref={canvasRef}
               onPointerDown={startDrag}
               onPointerMove={moveDrag}
               onPointerUp={endDrag}
+              onPointerCancel={() => setDrag(null)}
             >
-              <ScoreArt page={page} />
-              {visibleIssues.flatMap((issue) =>
-                issue.regions.map(
-                  (r, idx) =>
-                    r.page === page && (
-                      <button
-                        key={`${issue.id}-${idx}`}
-                        className={`region ${issue.status} ${selected === issue.id ? "selected" : ""}`}
-                        style={{
-                          left: `${r.x}%`,
-                          top: `${r.y}%`,
-                          width: `${r.w}%`,
-                          height: `${r.h}%`,
-                        }}
-                        onPointerDown={(e) => {
-                          if (!recording) {
-                            e.stopPropagation();
-                            setSelected(issue.id);
-                          }
-                        }}
-                      >
-                        <span>
-                          {String(issue.id).padStart(2, "0")}.{idx + 1}
-                        </span>
-                      </button>
-                    ),
-                ),
+              {pdf ? (
+                <PdfPageCanvas document={pdf.document} pageNumber={page} onReady={setReadyPage} />
+              ) : (
+                <ScoreArt page={page} />
               )}
+              {(!pdf || readyPage === page) &&
+                visibleIssues.flatMap((issue) =>
+                  issue.regions.map(
+                    (r, idx) =>
+                      r.page === page && (
+                        <button
+                          key={`${issue.id}-${idx}`}
+                          className={`region ${issue.status} ${selected === issue.id ? "selected" : ""}`}
+                          style={{
+                            left: `${r.x * 100}%`,
+                            top: `${r.y * 100}%`,
+                            width: `${r.width * 100}%`,
+                            height: `${r.height * 100}%`,
+                          }}
+                          onPointerDown={(e) => {
+                            if (!recording) {
+                              e.stopPropagation();
+                              setSelected(issue.id);
+                            }
+                          }}
+                        >
+                          <span>
+                            {String(issue.id).padStart(2, "0")}.{idx + 1}
+                          </span>
+                        </button>
+                      ),
+                  ),
+                )}
               {drag && (
                 <div
                   className="region draft-region"
                   style={{
-                    left: `${Math.min(drag.x, drag.cx)}%`,
-                    top: `${Math.min(drag.y, drag.cy)}%`,
-                    width: `${Math.abs(drag.cx - drag.x)}%`,
-                    height: `${Math.abs(drag.cy - drag.y)}%`,
+                    left: `${Math.min(drag.x, drag.cx) * 100}%`,
+                    top: `${Math.min(drag.y, drag.cy) * 100}%`,
+                    width: `${Math.abs(drag.cx - drag.x) * 100}%`,
+                    height: `${Math.abs(drag.cy - drag.y) * 100}%`,
                   }}
                 />
               )}
@@ -1773,7 +1939,7 @@ function Workspace({
                   {movement} ·{" "}
                   {recording
                     ? `${drafts.length}개 작성 중`
-                    : `${issues.filter((i) => i.movement === movement).length}개 과제`}
+                    : `${issues.filter((i) => movement === "전체 악보" || i.movement === movement).length}개 과제`}
                 </p>
               </div>
               <button onClick={() => setRightOpen(false)}>
@@ -1800,7 +1966,7 @@ function Workspace({
                   ))}
                 </div>
                 <div className="issue-filters">
-                  <button className="active">현재 악장</button>
+                  <button className="active">{pdf ? "전체 악보" : "현재 악장"}</button>
                   <button>미해결</button>
                   <button>전체</button>
                 </div>
@@ -1872,7 +2038,11 @@ function Workspace({
                           setSelected(issue.id);
                         }}
                       >
-                        <MiniScore page={r.page} />
+                        {pdf ? (
+                          <PdfThumbnail document={pdf.document} region={r} width={90} height={43} label={`${r.page}페이지 선택 영역 ${idx + 1}`} />
+                        ) : (
+                          <MiniScore page={r.page} />
+                        )}
                         <span>
                           {String(issue.id).padStart(2, "0")}.{idx + 1}
                         </span>
@@ -1951,7 +2121,7 @@ function Workspace({
                     <Icon name="undo" />
                   </button>
                   <button className="primary" disabled={!drafts.length} onClick={saveDrafts}>
-                    {drafts.length}개 과제 일괄 저장
+                    {drafts.length}개 과제 {pdf ? "탭에 저장" : "일괄 저장"}
                   </button>
                 </div>
               </div>
@@ -1972,18 +2142,66 @@ export default function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [movementOpen, setMovementOpen] = useState(false);
   const [tutorial, setTutorial] = useState<number | null>(null);
-  const [issues, setIssues] = useState<Issue[]>(() => {
+  const [localScore, setLocalScore] = useState<LocalScore | null>(null);
+  const [localIssues, setLocalIssues] = useState<Issue[]>([]);
+  const [pdfVersion, setPdfVersion] = useState(0);
+  const [workspaceMode, setWorkspaceMode] = useState<"demo" | "pdf">("demo");
+  const [storedIssues] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem("scoremap-issues") || "") || initialIssues;
+      const value = localStorage.getItem("scoremap-issues");
+      if (value === null) return { issues: initialIssues, error: false };
+      const parsed: unknown = JSON.parse(value);
+      if (!Array.isArray(parsed)) throw new Error("INVALID_ISSUES");
+      const issues: Issue[] = parsed.map((issue: LegacyIssue) => {
+        if (
+          !issue ||
+          !Number.isInteger(issue.id) ||
+          typeof issue.movement !== "string" ||
+          typeof issue.type !== "string" ||
+          typeof issue.memo !== "string" ||
+          !["practice", "verify", "resolved"].includes(issue.status) ||
+          !Array.isArray(issue.regions) ||
+          issue.regions.length === 0
+        )
+          throw new Error("INVALID_ISSUE");
+        return { ...issue, regions: issue.regions.map(fromLegacyRegion) };
+      });
+      return { issues, error: false };
     } catch {
-      return initialIssues;
+      return { issues: initialIssues, error: true };
     }
   });
+  const [issues, setIssues] = useState<Issue[]>(storedIssues.issues);
+  const [storageError, setStorageError] = useState(storedIssues.error);
   const [initialIssue, setInitialIssue] = useState<Issue | undefined>();
   useEffect(() => {
-    localStorage.setItem("scoremap-issues", JSON.stringify(issues.filter((i) => !i.draft)));
-  }, [issues]);
+    if (storageError) return;
+    try {
+      localStorage.setItem(
+        "scoremap-issues",
+        JSON.stringify(
+          issues
+            .filter((i) => !i.draft)
+            .map((issue) => ({
+              ...issue,
+              regions: issue.regions.map(toLegacyRegion),
+            })),
+        ),
+      );
+    } catch {
+      setStorageError(true);
+    }
+  }, [issues, storageError]);
+  useEffect(() => {
+    if (!localScore) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [localScore]);
   const openIssue = (issue: Issue) => {
+    setWorkspaceMode("demo");
     setInitialIssue(issue);
     setView("workspace");
   };
@@ -2013,15 +2231,24 @@ export default function App() {
     setView("home");
     setHasScores(!newUser);
     if (newUser) {
-      setIssues([]);
       setTutorial(0);
     }
   };
-  const finishUpload = (data: { title: string; pages: number }) => {
+  const finishUpload = (data: LocalScore) => {
+    if (
+      localScore &&
+      localIssues.length &&
+      !window.confirm("기존 PDF의 탭 과제가 사라집니다. 다른 파일을 열까요?")
+    )
+      return;
+    setLocalScore(data);
+    setLocalIssues([]);
+    setPdfVersion((version) => version + 1);
+    setWorkspaceMode("pdf");
     setUploadOpen(false);
     setHasScores(true);
     setScorePages(data.pages);
-    setMovementOpen(true);
+    setView("workspace");
   };
   const tutorialNext = () => setTutorial((step) => (step === null || step >= 4 ? null : step + 1));
   if (!authenticated)
@@ -2039,25 +2266,42 @@ export default function App() {
           close={() => setMovementOpen(false)}
           openScore={() => {
             setMovementOpen(false);
-            openIssue(issues[0] || initialIssues[0]);
+            if (workspaceMode === "pdf" && localScore) setView("workspace");
+            else openIssue(issues[0] || initialIssues[0]);
           }}
         />
       )}{" "}
       {tutorial !== null && (
         <Tutorial step={tutorial} next={tutorialNext} skip={() => setTutorial(null)} />
       )}
+      {storageError && (
+        <div className="storage-warning" role="alert">
+          기존 모의 과제를 읽거나 저장하지 못했습니다. 기존 브라우저 데이터는 덮어쓰지 않습니다.
+        </div>
+      )}
     </>
   );
   if (view === "workspace")
     return (
       <>
-        <Workspace
-          issues={issues.length ? issues : initialIssues}
-          setIssues={setIssues}
-          initialIssue={initialIssue}
-          exit={() => setView("scores")}
-          editMovements={() => setMovementOpen(true)}
-        />
+        {workspaceMode === "pdf" && localScore ? (
+          <PdfWorkspace
+            key={pdfVersion}
+            score={localScore}
+            issues={localIssues}
+            setIssues={setLocalIssues}
+            exit={() => setView("scores")}
+            editMovements={() => setMovementOpen(true)}
+          />
+        ) : (
+          <Workspace
+            issues={issues}
+            setIssues={setIssues}
+            initialIssue={initialIssue}
+            exit={() => setView("scores")}
+            editMovements={() => setMovementOpen(true)}
+          />
+        )}
         {overlays}
       </>
     );
@@ -2076,9 +2320,15 @@ export default function App() {
         )}{" "}
         {view === "scores" && (
           <Library
+            key={pdfVersion}
             openWorkspace={() => openIssue(issues[0] || initialIssues[0])}
             hasScores={hasScores}
             onAdd={() => setUploadOpen(true)}
+            localScore={localScore}
+            openLocalScore={() => {
+              setWorkspaceMode("pdf");
+              setView("workspace");
+            }}
           />
         )}{" "}
         {view === "tasks" && (
