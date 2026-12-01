@@ -1,0 +1,10 @@
+{
+  "description": "Organize music practice by selecting challenging passages on scores, linking sections across pages, and tracking practice tasks in one workspace.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
